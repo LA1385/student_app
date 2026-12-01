@@ -168,18 +168,27 @@ export const processDueReminders = async (): Promise<ReminderRunSummary> => {
     // The try/finally guarantees the flag is released even if something throws,
     // otherwise every later run would be skipped until a restart.
     try {
+        const t0 = performance.now();
+        const uptimeS = process.uptime();
         const now = new Date();
+        const tdue0 = performance.now();
         const reminders = await findDueReminders(now);
+        const dueQueryMs = performance.now() - tdue0;
         summary.found = reminders.length;
 
         // Work out how much of today's email budget is left by counting emails
         // recorded in the last 24 hours. We then track usage in memory for the
         // rest of this run so we do not query the database per reminder.
         const emailCutoff = new Date(now.getTime() - EMAIL_BUDGET_WINDOW_MS);
+        const tBudget0 = performance.now();
         const sentEmailCount = await prisma.reminder.count({
             where: { emailSentAt: { gte: emailCutoff } },
         });
+        const budgetQueryMs = performance.now() - tBudget0;
+
         let emailBudgetUsed = sentEmailCount;
+        let emailMsTotal = 0;
+        let emailCalls = 0;
 
         /**
          * Delivers one reminder. Order of work:
@@ -250,11 +259,17 @@ export const processDueReminders = async (): Promise<ReminderRunSummary> => {
                     try {
                         if (!reminder.user.email) throw new Error("Missing email");
 
-                        await sendEmail(
-                            reminder.user.email,
-                            formatSubject(reminder.task.title),
-                            `<p>${escapeHtml(message)}</p>`
+                        const tEmail0 = performance.now();
+                        try {
+                            await sendEmail(
+                        reminder.user.email,
+                        formatSubject(reminder.task.title),
+                        `<p>${escapeHtml(message)}</p>`
                         );
+                    } finally {
+                        emailMsTotal += performance.now() - tEmail0;
+                        emailCalls++;
+                    }
                         // Record success immediately so a later retry does not
                         // send this email again.
                         await prisma.reminder.update({
@@ -325,13 +340,14 @@ export const processDueReminders = async (): Promise<ReminderRunSummary> => {
                 }
             }
         };
-
+        const tWork0 = performance.now();
         await Promise.all(
             Array.from(
                 { length: Math.min(CONCURRENCY, reminders.length) },
                 () => worker()
             )
         );
+        const workersMs = performance.now() - tWork0;
 
         console.log("[reminder] run", {
             due: summary.found,
@@ -340,6 +356,16 @@ export const processDueReminders = async (): Promise<ReminderRunSummary> => {
             skipped: summary.skipped,
             failed: summary.failed,
             emailBudgetRemaining: Math.max(0, EMAIL_BUDGET - emailBudgetUsed),
+        });
+
+        const r = (n: number) => Math.round(n);
+        console.log("[timing]", {
+        uptimeS: r(uptimeS),
+        dueQueryMs: r(dueQueryMs),
+        budgetQueryMs: r(budgetQueryMs),
+        workersMs: r(workersMs),
+        emailAvgMs: emailCalls ? r(emailMsTotal / emailCalls) : null,
+        totalMs: r(performance.now() - t0),
         });
 
         return summary;
