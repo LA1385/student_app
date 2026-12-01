@@ -39,7 +39,8 @@ export async function POST(request: Request) {
     if (!isAuthorized(request, secret)) {
         return new NextResponse(null, { status: 401 });
     }
-
+    console.log("[trigger=http]", new Date().toISOString());
+    
     try {
         const summary = await processDueReminders();
 

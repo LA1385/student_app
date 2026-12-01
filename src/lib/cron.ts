@@ -14,6 +14,7 @@ export const startReminderScheduler = () => {
     }
 
     const task = cron.schedule('0 * * * *', async () => { 
+        console.log("[trigger=node-cron]", new Date().toISOString());
         try {
             const summary = await processDueReminders();
 
